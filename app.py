@@ -1,6 +1,8 @@
 
 import os
 import json
+import random
+import sqlite3
 import uuid
 
 from datetime import datetime
@@ -11,6 +13,19 @@ from flask import Flask, render_template, request, session
 from google import genai
 from google.genai import types
 
+import adaptive_learning
+from bkt import get_thresholds, update_mastery
+from bkt_api import bkt_bp
+from database import (
+    DB_PATH,
+    get_all_mastery,
+    get_mastery,
+    init_db,
+    save_mastery,
+    save_quiz_history,
+    load_quiz_history,
+    get_latest_attempt
+)
 
 # --------------------------------------------------
 # APPLICATION SETUP
@@ -24,6 +39,9 @@ app.secret_key = os.getenv(
     "FLASK_SECRET_KEY",
     "adaptlearn-development-secret"
 )
+
+# JSON API for BKT mastery, gaps, recommendations and history.
+app.register_blueprint(bkt_bp)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
@@ -67,43 +85,53 @@ DIFFICULTIES = [
 
 active_quizzes = {}
 
-HISTORY_FILE = Path(__file__).with_name("quiz_history.json")
-
-
-# --------------------------------------------------
-# QUIZ HISTORY: LOAD AND SAVE
-# --------------------------------------------------
-
-def load_quiz_history():
-    if not HISTORY_FILE.exists():
-        return []
-
-    try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as file:
-            data = json.load(file)
-
-        return data if isinstance(data, list) else []
-
-    except (json.JSONDecodeError, OSError):
-        app.logger.exception("Could not load quiz history.")
-        return []
-
-
+# Initialize database
+init_db()
 quiz_history = load_quiz_history()
 
 
-def save_quiz_history():
+def get_current_student_id():
+    """Return the current student ID from the session.
+
+    The project does not include a login system, so it retains the existing
+    single-student demo behaviour and defaults to student 1.
+    """
+
     try:
-        with open(HISTORY_FILE, "w", encoding="utf-8") as file:
-            json.dump(quiz_history, file, indent=4)
+        student_id = int(session.get("student_id", 1))
+    except (TypeError, ValueError):
+        student_id = 1
 
-    except OSError:
-        app.logger.exception("Could not save quiz history.")
+    return student_id if student_id > 0 else 1
 
 
-# --------------------------------------------------
-# GENERATE QUESTIONS USING GEMINI
-# --------------------------------------------------
+def build_bkt_learning_plan(student_id):
+    """Shape BKT recommendations for the existing dashboard template."""
+
+    try:
+        recommendations = adaptive_learning.build_recommendations(
+            student_id,
+            limit=10
+        )
+    except Exception:
+        app.logger.exception(
+            "Unable to build BKT learning recommendations."
+        )
+        return []
+
+    return [
+        {
+            "topic": item["topic"],
+            "score": item["score"],
+            "action": item["action"],
+            "priority": item["priority"],
+            "mastery_status": item["mastery_status"],
+            "recommended_difficulty": item[
+                "recommended_difficulty"
+            ]
+        }
+        for item in recommendations
+    ]
 
 def generate_questions(subject, topic, difficulty, count):
 
@@ -212,13 +240,48 @@ def evaluate_answers(questions, submitted_answers):
         if is_correct:
             topic_scores[topic]["correct"] += 1
 
+        time_taken = int(
+            submitted_answers.get(f"time_{question['id']}", 0)
+        )
+
+        # Get individual question time
+        try:
+            time_taken = max(
+                0,
+                int(submitted_answers.get(
+                    f"time_{question['id']}", 0
+                ))
+            )
+        except (ValueError, TypeError):
+            time_taken = 0
+
         review.append({
             "text": question["text"],
             "selected": selected or "Not answered",
             "answer": question["answer"],
             "explanation": question["explanation"],
-            "correct": is_correct
+            "correct": is_correct,
+            "time_taken": time_taken,
+            "topic": topic,
+            "question_id": question.get("id")
         })
+
+        # review.append({
+        #     "text": question["text"],
+        #     "selected": selected,
+        #     "answer": question["answer"],
+        #     "explanation": question["explanation"],
+        #     "correct": is_correct,
+        #     "time_taken": time_taken
+        # })
+
+        # review.append({
+        #     "text": question["text"],
+        #     "selected": selected or "Not answered",
+        #     "answer": question["answer"],
+        #     "explanation": question["explanation"],
+        #     "correct": is_correct
+        # })
 
     results = []
 
@@ -264,6 +327,49 @@ def evaluate_answers(questions, submitted_answers):
     return results, review
 
 
+
+
+def get_wrong_questions(subject, topic):
+
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT id, review
+        FROM quiz_history
+        WHERE subject = ? AND topic = ?
+        ORDER BY id ASC
+    """, (subject, topic))
+
+    records = cursor.fetchall()
+    conn.close()
+
+    repeated_questions = []
+
+    for quiz_id, review_data in records:
+
+        review = json.loads(review_data)
+
+        wrong_questions = [
+            q for q in review
+            if not q.get("correct", False)
+        ]
+
+        # Select maximum 2 wrong questions from each quiz
+        selected = random.sample(
+            wrong_questions,
+            min(2, len(wrong_questions))
+        )
+
+        for question in selected:
+            question["original_quiz_id"] = quiz_id
+            question["is_repeated"] = True
+
+            repeated_questions.append(question)
+
+    return repeated_questions
+
+
 # --------------------------------------------------
 # STUDENT DASHBOARD
 # --------------------------------------------------
@@ -271,10 +377,18 @@ def evaluate_answers(questions, submitted_answers):
 @app.route("/dashboard")
 def dashboard():
 
+    student_id = get_current_student_id()
+
+    mastery_data = get_all_mastery(student_id)
+
+
+    quiz_history = load_quiz_history(student_id=student_id)
+
     if not quiz_history:
 
         return render_template(
             "dashboard.html",
+            mastery_data=mastery_data,
             has_real_data=False,
             overall_score=0,
             correct_answers=0,
@@ -285,7 +399,7 @@ def dashboard():
             strengths=[],
             weak_topics=[],
             latest_results=[],
-            learning_plan=[],
+            learning_plan=build_bkt_learning_plan(student_id),
             score_improvement=0
         )
 
@@ -431,6 +545,13 @@ def dashboard():
         key=lambda item: item["score"]
     )
 
+    # Once BKT has mastery data, its recommendations take precedence over
+    # the simple quiz-score plan. The dashboard template is unchanged.
+    bkt_learning_plan = build_bkt_learning_plan(student_id)
+
+    if bkt_learning_plan:
+        learning_plan = bkt_learning_plan
+
     return render_template(
         "dashboard.html",
         has_real_data=True,
@@ -508,17 +629,25 @@ def quiz():
             "Advanced"
         ]
 
-        previous_attempt = None
+        student_id = get_current_student_id()
 
-        # Find the latest matching quiz attempt
-        for attempt in reversed(quiz_history):
+        previous_attempt = get_latest_attempt(
+            subject,
+            topic,
+            student_id=student_id
+        )
 
-            if (
-                attempt.get("subject") == subject
-                and attempt.get("topic") == topic
-            ):
-                previous_attempt = attempt
-                break
+        # previous_attempt = None
+
+        # # Find the latest matching quiz attempt
+        # for attempt in reversed(quiz_history):
+
+        #     if (
+        #         attempt.get("subject") == subject
+        #         and attempt.get("topic") == topic
+        #     ):
+        #         previous_attempt = attempt
+        #         break
 
         if previous_attempt:
 
@@ -549,6 +678,25 @@ def quiz():
                 current_index = max(current_index - 1, 0)
 
             difficulty = difficulty_order[current_index]
+
+        # If BKT already knows this topic, use the stored mastery instead of
+        # relying only on the previous raw quiz percentage.
+        try:
+            mastery_state = adaptive_learning.get_topic_mastery(
+                student_id,
+                topic,
+                subject
+            )
+
+            if mastery_state.get("attempts", 0) > 0:
+                difficulty = recommend_difficulty(
+                    mastery_state["mastery_probability"]
+                )
+
+        except Exception:
+            app.logger.exception(
+                "Unable to apply BKT difficulty recommendation."
+            )
 
         # ------------------------------------------
         # GENERATE ADAPTIVE QUIZ
@@ -617,22 +765,86 @@ def quiz():
             request.form
         )
 
+        # Get total quiz time
+        try:
+            total_time = max(
+                0,
+                int(request.form.get("total_time", 0))
+            )
+        except (ValueError, TypeError):
+            total_time = 0
+
         # Save completed quiz
 
-        quiz_history.append({
+        # quiz_history.append({
+        #     "subject": session.get("quiz_subject", "Unknown"),
+        #     "topic": session.get("quiz_topic", "Unknown"),
+        #     "difficulty": session.get(
+        #         "quiz_difficulty", "Beginner"
+        #     ),
+        #     "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+        #     "results": results,
+        #     "review": review
+        # })
+
+        # # Save history permanently
+
+        # save_quiz_history()
+
+        # Save completed quiz in SQLite
+
+        # Create completed quiz attempt
+        student_id = get_current_student_id()
+
+        attempt = {
+            "student_id": student_id,
+            "quiz_uid": quiz_id,
             "subject": session.get("quiz_subject", "Unknown"),
             "topic": session.get("quiz_topic", "Unknown"),
             "difficulty": session.get(
                 "quiz_difficulty", "Beginner"
             ),
             "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+            "total_time": total_time,
             "results": results,
             "review": review
-        })
+        }
 
-        # Save history permanently
+        # Save to SQLite
+        attempt_id = save_quiz_history(attempt)
 
-        save_quiz_history()
+        # Update the BKT mastery state for every answered question and
+        # persist the per-question attempt history.
+        try:
+            adaptive_learning.process_quiz_submission(
+                student_id=student_id,
+                subject=attempt["subject"],
+                review_items=review,
+                quiz_attempt_id=attempt_id,
+                source="quiz"
+            )
+
+        except Exception:
+            app.logger.exception(
+                "Failed to update BKT mastery after quiz submission."
+            )
+
+        # Update current application history
+        quiz_history.append(attempt)
+
+        # attempt = {
+        #     "subject": session.get("quiz_subject", "Unknown"),
+        #     "topic": session.get("quiz_topic", "Unknown"),
+        #     "difficulty": session.get(
+        #         "quiz_difficulty", "Beginner"
+        #     ),
+        #     "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+        #     "total_time": total_time,
+        #     "results": results,
+        #     "review": review
+        # }
+
+        # save_quiz_history(attempt)
 
         # Clear active quiz
 
@@ -646,10 +858,44 @@ def quiz():
         return render_template(
             "result.html",
             results=results,
-            review=review
+            review=review,
+            total_time=total_time
         )
 
     return "Invalid request.", 400
+
+
+def process_answer(student_id, skill, is_correct):
+
+    current = get_mastery(student_id, skill)
+
+    updated = update_mastery(
+        current,
+        is_correct
+    )
+
+    save_mastery(
+        student_id,
+        skill,
+        updated
+    )
+
+    return updated
+
+
+def recommend_difficulty(mastery):
+
+    thresholds = get_thresholds()
+
+    if mastery < thresholds["developing"]:
+        return "Beginner"
+
+    elif mastery < thresholds["mastered"]:
+        return "Intermediate"
+
+    else:
+        return "Advanced"
+
 
 
 # --------------------------------------------------

@@ -66,7 +66,187 @@
 
     {% else %}
 
+    
+
+
     <div class="panel quiz-panel">
+
+        <h2 class="panel-title">Your AI-Generated Quiz</h2>
+
+        <p class="panel-subtitle">
+            Subject: {{ subject }} |
+            Topic: {{ topic }} |
+            Difficulty: {{ difficulty }}
+        </p>
+
+        <!-- Total Quiz Timer -->
+        <div class="quiz-timer">
+            <span>Time Elapsed</span>
+            <div id="quizTimer">00:00</div>
+        </div>
+
+        <form method="POST" class="quiz-form" id="quizForm">
+            <input type="hidden" name="action" value="submit">
+
+            {% for q in questions %}
+
+
+
+            <div class="quiz-question" data-question-id="{{ q.id }}">
+
+                <h3>
+                    Question {{ loop.index }}
+                    <span class="question-topic">{{ q.topic }}</span>
+                </h3>
+
+                <p>{{ q.text }}</p>
+
+                <div class="quiz-options">
+                    {% for option in q.options %}
+                    <label class="quiz-option">
+                        <input
+                            type="radio"
+                            name="{{ q.id }}"
+                            value="{{ option }}"
+                            required
+                        >
+                        <span>{{ option }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+
+            </div>
+
+            {% endfor %}
+
+            
+            <button type="submit" class="btn btn-primary">
+                Submit Quiz
+            </button>
+
+        </form>
+
+    </div>
+
+    <script>
+    document.addEventListener("DOMContentLoaded", function () {
+
+        const quizForm = document.getElementById("quizForm");
+        const timerDisplay = document.getElementById("quizTimer");
+        const questionCards = document.querySelectorAll(".quiz-question");
+
+        let totalSeconds = 0;
+        let questionTimes = {};
+
+        let currentQuestion = null;
+        let questionStartTime = Date.now();
+
+        // Initialize question timings
+        questionCards.forEach(card => {
+            const questionId = card.dataset.questionId;
+            questionTimes[questionId] = 0;
+        });
+
+        // Format seconds as MM:SS
+        function formatTime(seconds) {
+            const minutes = Math.floor(seconds / 60);
+            const remainingSeconds = seconds % 60;
+
+            return String(minutes).padStart(2, "0") + ":" +
+                String(remainingSeconds).padStart(2, "0");
+        }
+
+        // Total quiz timer
+        const timerInterval = setInterval(() => {
+            totalSeconds++;
+            timerDisplay.textContent = formatTime(totalSeconds);
+        }, 1000);
+
+        // Track the question most visible on screen
+        function updateCurrentQuestion() {
+            let mostVisibleCard = null;
+            let highestRatio = 0;
+
+            questionCards.forEach(card => {
+                const rect = card.getBoundingClientRect();
+                const visibleHeight = Math.max(
+                    0,
+                    Math.min(rect.bottom, window.innerHeight) -
+                    Math.max(rect.top, 0)
+                );
+
+                const ratio = visibleHeight / rect.height;
+
+                if (ratio > highestRatio) {
+                    highestRatio = ratio;
+                    mostVisibleCard = card;
+                }
+            });
+
+            const newQuestion = mostVisibleCard && highestRatio > 0.35
+                ? mostVisibleCard.dataset.questionId
+                : null;
+
+            if (newQuestion !== currentQuestion) {
+                recordCurrentQuestionTime();
+                currentQuestion = newQuestion;
+                questionStartTime = Date.now();
+            }
+        }
+
+        // Save time spent on the previous question
+        function recordCurrentQuestionTime() {
+            if (currentQuestion) {
+                const elapsed = Math.floor(
+                    (Date.now() - questionStartTime) / 1000
+                );
+
+                questionTimes[currentQuestion] += elapsed;
+            }
+        }
+
+        // Update when user scrolls
+        window.addEventListener("scroll", updateCurrentQuestion);
+
+        // Update when window size changes
+        window.addEventListener("resize", updateCurrentQuestion);
+
+        // Check initial visible question
+        updateCurrentQuestion();
+
+        // Submit timings with answers
+        quizForm.addEventListener("submit", function () {
+
+            clearInterval(timerInterval);
+            recordCurrentQuestionTime();
+
+            const totalTimeInput = document.createElement("input");
+            totalTimeInput.type = "hidden";
+            totalTimeInput.name = "total_time";
+            totalTimeInput.value = totalSeconds;
+            quizForm.appendChild(totalTimeInput);
+
+            Object.keys(questionTimes).forEach(questionId => {
+
+                const input = document.createElement("input");
+                input.type = "hidden";
+                input.name = "time_" + questionId;
+                input.value = questionTimes[questionId];
+
+                quizForm.appendChild(input);
+
+            });
+
+        });
+
+    });
+    </script>
+
+
+
+
+
+    <!-- <div class="panel quiz-panel">
 
         <h2 class="panel-title">Your AI-Generated Quiz</h2>
 
@@ -120,4 +300,4 @@
 
 </section>
 
-{% endblock %}
+{% endblock %} -->

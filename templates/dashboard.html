@@ -279,6 +279,36 @@
 
 </section>
 
+<section class="knowledge-section">
+
+    <h2>Knowledge Analysis</h2>
+
+    {% for item in mastery_data %}
+
+    <div class="skill-card">
+
+        <div class="skill-heading">
+            <h3>{{ item.skill }}</h3>
+
+            <span>
+                {{ (item.mastery_probability * 100)|round(1) }}%
+            </span>
+        </div>
+
+        <div class="progress-bar">
+
+            <div class="progress-fill"
+                 style="width: {{ item.mastery_probability * 100 }}%">
+            </div>
+
+        </div>
+
+    </div>
+
+    {% endfor %}
+
+</section>
+
 
 <!-- NEXT STEP
 <section class="welcome-banner" id="recommendations">

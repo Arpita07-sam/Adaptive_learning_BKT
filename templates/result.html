@@ -12,9 +12,87 @@
         <p>Understand your performance and discover what to improve.</p>
     </div>
 
+
+    {% set correct = results | sum(attribute='correct') %}
+    {% set total = results | sum(attribute='total') %}
+    {% set percentage = (correct / total * 100) if total > 0 else 0 %}
+
+    <div class="marks-card">
+
+        <div class="marks-info">
+            <div class="marks-heading">
+                <p class="marks-label">YOUR PERFORMANCE</p>
+                <h2>Quiz Score</h2>
+                <p class="marks-description">
+                    Marks earned across all topics
+                </p>
+            </div>
+
+            <!-- Circular Score -->
+            <div class="score-circle"
+                style="--score: {{ percentage }}%;">
+                <div class="score-circle-inner">
+                    <span class="score-percentage">
+                        {{ "%.0f"|format(percentage) }}%
+                    </span>
+                    <span class="score-caption">Score</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Score Statistics -->
+        <div class="marks-stats">
+            <div class="stat-card">
+                <h3>Time Taken</h3>
+                <p>
+                    {{ "%02d"|format(total_time // 60) }}:
+                    {{ "%02d"|format(total_time % 60) }}
+                </p>
+            </div>
+
+            <div class="marks-stat-box">
+                <span class="stat-label">Marks obtained</span>
+                <span class="stat-value">
+                    {{ correct }}/{{ total }}
+                </span>
+            </div>
+
+            <div class="marks-stat-box">
+                <span class="stat-label">Correct answers</span>
+                <span class="stat-value">
+                    {{ correct }}
+                </span>
+            </div>
+
+            <div class="marks-stat-box">
+                <span class="stat-label">Incorrect answers</span>
+                <span class="stat-value">
+                    {{ total - correct }}
+                </span>
+            </div>
+
+        </div>
+
+        <p class="marks-message">
+            Keep practising to improve your score!
+        </p>
+
+    </div>
+
+
     <div class="panel result-panel">
 
         <h2 class="panel-title">Topic-wise Performance</h2>
+
+        <div class="panel-subtitle">
+            Marks earned in this quiz across different topics.
+            <span class="marks">
+                {{ results | sum(attribute='correct') }}/{{ results | sum(attribute='total') }}
+            </span>
+        </div>
+
+        <h2 class="panel-title">Marks earned</h2>
+
         <p class="panel-subtitle">
             Your performance across the topics covered in this quiz.
         </p>
@@ -72,12 +150,19 @@
 
         <article class="review-item">
 
+
             <h3>
                 Question {{ loop.index }}
             </h3>
 
             <p class="review-question">
                 {{ item.text }}
+            </p>
+
+            <p class="question-time">
+                Time spent:
+                {{ "%02d"|format(item.time_taken // 60) }}:
+                {{ "%02d"|format(item.time_taken % 60) }}
             </p>
 
             <p>

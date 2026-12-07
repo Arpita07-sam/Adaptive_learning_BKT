@@ -1,9 +1,29 @@
 
+import os
+
+from dotenv import load_dotenv
 from flask import Flask, jsonify
 from flask_cors import CORS
 
+from bkt_api import bkt_bp
+from database import init_db
+
+load_dotenv()
+
 app = Flask(__name__)
 CORS(app)
+
+app.secret_key = os.getenv(
+    "FLASK_SECRET_KEY",
+    "adaptlearn-development-secret"
+)
+
+# JSON API for BKT mastery, gaps, recommendations and history.
+app.register_blueprint(bkt_bp)
+
+init_db()
+
+
 
 
 @app.route("/")
