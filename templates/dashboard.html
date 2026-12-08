@@ -298,7 +298,7 @@
         <div class="progress-bar">
 
             <div class="progress-fill"
-                 style="width: {{ item.mastery_probability * 100 }}%">
+                 data-mastery="{{ (item.mastery_probability * 100)|round(1) }}">
             </div>
 
         </div>

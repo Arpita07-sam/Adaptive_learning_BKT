@@ -1,0 +1,241 @@
+
+{% extends "base.html" %}
+
+{% block title %}Learning Module | AdaptLearn{% endblock %}
+
+{% block breadcrumb %}Learning Module{% endblock %}
+
+{% block content %}
+
+<section class="quiz-page">
+
+    <div class="page-header">
+        <h1>AI Learning Module</h1>
+        <p>Understand concepts with personalized AI-generated lessons.</p>
+    </div>
+
+    <!-- TOPIC SELECTION -->
+
+    <div class="panel quiz-panel">
+
+        <h2 class="panel-title">Choose What You Want to Learn</h2>
+
+        <p class="panel-subtitle">
+            Select a subject and topic to generate your personalized lesson.
+        </p>
+
+        <form method="POST" action="{{ url_for('learn') }}"
+              class="quiz-form">
+
+            <div class="form-group">
+                <label for="subject">Subject</label>
+
+                <select name="subject" id="subject" required>
+                    {% for item in subjects %}
+                    <option value="{{ item }}"
+                        {% if subject == item %}selected{% endif %}>
+                        {{ item }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="topic">Topic</label>
+
+                <select name="topic" id="topic" required>
+                    {% for item in topics %}
+                    <option value="{{ item }}"
+                        {% if topic == item %}selected{% endif %}>
+                        {{ item }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <button type="submit" class="btn btn-primary">
+                Generate My Lesson
+            </button>
+
+        </form>
+
+    </div>
+
+    <!-- ERROR MESSAGE -->
+
+    {% if error %}
+    <div class="panel">
+        <p>{{ error }}</p>
+    </div>
+    {% endif %}
+
+    <!-- GENERATED LESSON -->
+
+    {% if lesson %}
+
+    <div class="panel quiz-panel">
+
+        <h2 class="panel-title">{{ lesson.title }}</h2>
+
+        <p class="panel-subtitle">
+            Subject: {{ subject }} | Topic: {{ topic }}
+        </p>
+
+        <hr>
+
+        <h2>1. Introduction</h2>
+        <p>{{ lesson.introduction }}</p>
+
+        <hr>
+
+        <h2>2. Concept Explanation</h2>
+        <p>{{ lesson.explanation }}</p>
+
+        <hr>
+
+        <h2>3. Important Points</h2>
+
+        <ul>
+            {% for point in lesson.key_points %}
+            <li>{{ point }}</li>
+            {% endfor %}
+        </ul>
+
+        <hr>
+
+        <h2>4. Worked Examples</h2>
+
+        {% for example in lesson.examples %}
+        <div class="quiz-question">
+            <p>{{ loop.index }}. {{ example }}</p>
+        </div>
+        {% endfor %}
+
+        <hr>
+
+
+<!-- DEFINITIONS -->
+{% if lesson.definitions %}
+<h2>Definitions</h2>
+{% for item in lesson.definitions %}
+<div class="lesson-section">
+    <p>{{ item }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- CLASSIFICATIONS -->
+{% if lesson.classifications %}
+<h2>Types and Classifications</h2>
+{% for item in lesson.classifications %}
+<div class="lesson-section">
+    <p>{{ item }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- PROPERTIES -->
+{% if lesson.properties %}
+<h2>Important Properties</h2>
+{% for item in lesson.properties %}
+<div class="lesson-section">
+    <p>{{ item }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- FORMULAS -->
+{% if lesson.formulas %}
+<h2>Important Formulas</h2>
+{% for item in lesson.formulas %}
+<div class="lesson-section">
+    <h3>{{ item.name }}</h3>
+    <p><strong>Formula:</strong> {{ item.formula }}</p>
+    <p>{{ item.meaning }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- SOLVED EXAMPLES -->
+{% if lesson.solved_examples %}
+<h2>Solved Examples</h2>
+{% for item in lesson.solved_examples %}
+<div class="lesson-section">
+    <h3>{{ loop.index }}. {{ item.question }}</h3>
+    <p><strong>Solution:</strong> {{ item.solution }}</p>
+    <p><strong>Answer:</strong> {{ item.answer }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- APPLICATIONS -->
+{% if lesson.applications %}
+<h2>Real-Life Applications</h2>
+{% for item in lesson.applications %}
+<div class="lesson-section">
+    <p>{{ item }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- IMPORTANT QUESTIONS -->
+{% if lesson.important_questions %}
+<h2>Important Questions and Answers</h2>
+{% for item in lesson.important_questions %}
+<div class="lesson-section">
+    <h3>{{ loop.index }}. {{ item.question }}</h3>
+    <p><strong>Answer:</strong> {{ item.answer }}</p>
+    <p>{{ item.explanation }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- PRACTICE QUESTIONS -->
+{% if lesson.practice_questions %}
+<h2>Practice Questions</h2>
+{% for item in lesson.practice_questions %}
+<div class="lesson-section">
+    <h3>{{ loop.index }}. {{ item.question }}</h3>
+    <p><strong>Answer:</strong> {{ item.answer }}</p>
+    <p>{{ item.explanation }}</p>
+</div>
+{% endfor %}
+{% endif %}
+
+
+        <h2>5. Quick Recap</h2>
+        <p>{{ lesson.recap }}</p>
+
+        <hr>
+
+        <!-- START PRACTICE -->
+
+        <h2>Ready to Test Your Understanding?</h2>
+
+        <p class="panel-subtitle">
+            Take an adaptive quiz to check your understanding.
+            Your answers will update your BKT mastery level.
+        </p>
+
+        <form method="POST" action="{{ url_for('quiz') }}"
+              class="quiz-form">
+
+            <input type="hidden" name="action" value="start">
+            <input type="hidden" name="subject" value="{{ subject }}">
+            <input type="hidden" name="topic" value="{{ topic }}">
+            <input type="hidden" name="difficulty" value="Beginner">
+            <input type="hidden" name="count" value="5">
+
+            <button type="submit" class="btn btn-primary">
+                Start Practice Quiz
+            </button>
+
+        </form>
+
+    </div>
+
+    {% endif %}
+
+</section>
+
+{% endblock %}
