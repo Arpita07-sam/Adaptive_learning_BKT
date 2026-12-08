@@ -339,6 +339,14 @@
             <p class="panel-subtitle">PERSONALIZED GUIDANCE</p>
             <h2>Your AI Learning Plan</h2>
             <p>Recommended next steps based on your topic-wise performance.</p>
+            {% if learning_plan_meta %}
+            <p>
+                Version {{ learning_plan_meta.version }} ·
+                {{ learning_plan_meta.duration_days }}-day plan ·
+                {{ learning_plan_meta.estimated_minutes }} min planned ·
+                {{ learning_plan_meta.completion_percent }}% complete
+            </p>
+            {% endif %}
         </div>
     </div>
 
@@ -363,13 +371,21 @@
                 {{ item.action }}
             </p>
 
+            {% if item.estimated_minutes %}
+            <p>
+                <strong>Estimated time:</strong>
+                {{ item.estimated_minutes }} min across
+                {{ item.activity_count }} activities
+            </p>
+            {% endif %}
+
             {% if item.score < 70 and latest_results %}
 
             <form method="POST" action="{{ url_for('quiz') }}">
                 <input type="hidden" name="action" value="start">
-                <input type="hidden" name="subject" value="{{ latest_results[-1].subject }}">
+                <input type="hidden" name="subject" value="{{ item.subject or latest_results[-1].subject }}">
                 <input type="hidden" name="topic" value="{{ item.topic }}">
-                <input type="hidden" name="difficulty" value="Beginner">
+                <input type="hidden" name="difficulty" value="{{ item.recommended_difficulty or 'Beginner' }}">
                 <input type="hidden" name="count" value="5">
 
                 <button type="submit" class="btn btn-primary">

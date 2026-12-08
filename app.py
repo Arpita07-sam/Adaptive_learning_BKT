@@ -14,8 +14,10 @@ from google import genai
 from google.genai import types
 
 import adaptive_learning
+import learning_plan as learning_plan_service
 from bkt import get_thresholds, update_mastery
 from bkt_api import bkt_bp
+from learning_plan_api import learning_plan_bp
 from database import (
     DB_PATH,
     get_all_mastery,
@@ -42,6 +44,9 @@ app.secret_key = os.getenv(
 
 # JSON API for BKT mastery, gaps, recommendations and history.
 app.register_blueprint(bkt_bp)
+
+# JSON API for personalized, versioned learning plans.
+app.register_blueprint(learning_plan_bp)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
@@ -110,8 +115,26 @@ def get_current_student_id():
 
 
 def build_bkt_learning_plan(student_id):
-    """Shape BKT recommendations for the existing dashboard template."""
+    """Shape the active personalized plan for the dashboard template.
 
+    The existing dashboard panel is reused unchanged: generated plans expose
+    the same ``topic``/``score``/``priority``/``action`` keys and add optional
+    estimated-time metadata for the template.
+    """
+
+    try:
+        plan_items = learning_plan_service.build_dashboard_plan(student_id)
+    except Exception:
+        app.logger.exception(
+            "Unable to build the personalized learning plan."
+        )
+        return []
+
+    if plan_items:
+        return plan_items
+
+    # Fallback to the existing recommendation logic when there is no plan
+    # yet (for example before the first quiz attempt).
     try:
         recommendations = adaptive_learning.build_recommendations(
             student_id,
@@ -126,16 +149,108 @@ def build_bkt_learning_plan(student_id):
     return [
         {
             "topic": item["topic"],
+            "subject": item.get("subject"),
             "score": item["score"],
             "action": item["action"],
             "priority": item["priority"],
             "mastery_status": item["mastery_status"],
             "recommended_difficulty": item[
                 "recommended_difficulty"
-            ]
+            ],
+            "estimated_minutes": None,
+            "activity_count": 0,
+            "plan_id": None,
         }
         for item in recommendations
     ]
+
+# def generate_questions(subject, topic, difficulty, count):
+
+#     prompt = f"""
+# Create exactly {count} original multiple-choice questions.
+
+# Subject: {subject}
+# Topic: {topic}
+# Difficulty: {difficulty}
+
+# Rules:
+# - Generate exactly four different options per question.
+# - Only one option must be correct.
+# - The answer must match one option exactly.
+# - Include a topic and a short explanation.
+# - Use clear language appropriate to the difficulty.
+# - For Mixed topics, cover different topics in the subject.
+# - Do not repeat questions within this quiz.
+
+# Return JSON in this format:
+
+# {{
+#     "questions": [
+#         {{
+#             "topic": "Arithmetic",
+#             "text": "What is 5 + 3?",
+#             "options": ["6", "7", "8", "9"],
+#             "answer": "8",
+#             "explanation": "Five plus three equals eight."
+#         }}
+#     ]
+# }}
+# """
+
+#     response = client.models.generate_content(
+#         model="gemini-3.5-flash-lite",
+#         contents=prompt,
+#         config=types.GenerateContentConfig(
+#             response_mime_type="application/json",
+#             temperature=0.8
+#         )
+#     )
+
+#     if not response.text:
+#         raise ValueError("Gemini returned an empty response.")
+
+#     data = json.loads(response.text)
+#     questions = data.get("questions")
+
+#     if not isinstance(questions, list) or len(questions) != count:
+#         raise ValueError("Gemini returned an unexpected question list.")
+
+#     for index, question in enumerate(questions):
+
+#         if not isinstance(question, dict):
+#             raise ValueError("Invalid question format.")
+
+#         question_text = question.get("text")
+#         question_topic = question.get("topic")
+#         options = question.get("options")
+#         answer = question.get("answer")
+#         explanation = question.get("explanation")
+
+#         if (
+#             not isinstance(question_text, str)
+#             or not question_text.strip()
+#             or not isinstance(question_topic, str)
+#             or not question_topic.strip()
+#             or not isinstance(options, list)
+#             or len(options) != 4
+#             or not all(isinstance(option, str) for option in options)
+#             or len(set(options)) != 4
+#             or answer not in options
+#             or not isinstance(explanation, str)
+#         ):
+#             raise ValueError("Gemini returned an invalid question.")
+
+#         question["id"] = f"q{index + 1}"
+
+#     return questions
+
+
+import json
+import time
+import logging
+
+from google.genai import errors, types
+
 
 def generate_questions(subject, topic, difficulty, count):
 
@@ -179,43 +294,104 @@ Return JSON in this format:
         )
     )
 
-    if not response.text:
-        raise ValueError("Gemini returned an empty response.")
+    for attempt in range(max_retries):
 
-    data = json.loads(response.text)
-    questions = data.get("questions")
+        try:
 
-    if not isinstance(questions, list) or len(questions) != count:
-        raise ValueError("Gemini returned an unexpected question list.")
+            response = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.8
+                )
+            )
 
-    for index, question in enumerate(questions):
+            if not response.text:
+                raise ValueError(
+                    "Gemini returned an empty response."
+                )
 
-        if not isinstance(question, dict):
-            raise ValueError("Invalid question format.")
+            data = json.loads(response.text)
 
-        question_text = question.get("text")
-        question_topic = question.get("topic")
-        options = question.get("options")
-        answer = question.get("answer")
-        explanation = question.get("explanation")
+            questions = data.get("questions")
 
-        if (
-            not isinstance(question_text, str)
-            or not question_text.strip()
-            or not isinstance(question_topic, str)
-            or not question_topic.strip()
-            or not isinstance(options, list)
-            or len(options) != 4
-            or not all(isinstance(option, str) for option in options)
-            or len(set(options)) != 4
-            or answer not in options
-            or not isinstance(explanation, str)
-        ):
-            raise ValueError("Gemini returned an invalid question.")
+            if not isinstance(questions, list) or len(questions) != count:
+                raise ValueError(
+                    "Gemini returned an unexpected question list."
+                )
 
-        question["id"] = f"q{index + 1}"
+            for index, question in enumerate(questions):
 
-    return questions
+                if not isinstance(question, dict):
+                    raise ValueError("Invalid question format.")
+
+                question_text = question.get("text")
+                question_topic = question.get("topic")
+                options = question.get("options")
+                answer = question.get("answer")
+                explanation = question.get("explanation")
+
+                if (
+                    not isinstance(question_text, str)
+                    or not question_text.strip()
+                    or not isinstance(question_topic, str)
+                    or not question_topic.strip()
+                    or not isinstance(options, list)
+                    or len(options) != 4
+                    or not all(
+                        isinstance(option, str) and option.strip()
+                        for option in options
+                    )
+                    or len(set(options)) != 4
+                    or not isinstance(answer, str)
+                    or answer not in options
+                    or not isinstance(explanation, str)
+                    or not explanation.strip()
+                ):
+                    raise ValueError(
+                        "Gemini returned an invalid question."
+                    )
+
+                question["id"] = f"q{index + 1}"
+
+            logging.info(
+                "Successfully generated %s quiz questions.",
+                count
+            )
+
+            return questions
+
+        except errors.ServerError as e:
+
+            if attempt == max_retries - 1:
+                logging.error(
+                    "Gemini server unavailable after %s attempts: %s",
+                    max_retries,
+                    e
+                )
+                raise
+
+            wait_time = 2 ** attempt
+
+            logging.warning(
+                "Gemini server error. Attempt %s/%s. "
+                "Retrying in %s seconds.",
+                attempt + 1,
+                max_retries,
+                wait_time
+            )
+
+            time.sleep(wait_time)
+
+        except Exception as e:
+
+            logging.exception(
+                "Quiz generation or validation failed: %s",
+                e
+            )
+
+            raise
 
 
 # --------------------------------------------------
@@ -764,6 +940,33 @@ def dashboard():
     if bkt_learning_plan:
         learning_plan = bkt_learning_plan
 
+    # Lightweight plan metadata for the existing panel. The template only
+    # renders it when a generated plan exists, so the default look is
+    # unchanged for new learners.
+    learning_plan_meta = None
+    try:
+        active_plan = learning_plan_service.get_active_plan(student_id)
+        if active_plan and active_plan.get("topics"):
+            learning_plan_meta = {
+                "id": active_plan["id"],
+                "title": active_plan.get("title"),
+                "version": active_plan.get("version"),
+                "summary": active_plan.get("summary"),
+                "start_date": active_plan.get("start_date"),
+                "end_date": active_plan.get("end_date"),
+                "duration_days": active_plan.get("duration_days"),
+                "estimated_minutes": active_plan.get(
+                    "estimated_minutes"
+                ),
+                "completion_percent": active_plan.get(
+                    "completion_percent"
+                ),
+            }
+    except Exception:
+        app.logger.exception(
+            "Unable to load personalized plan metadata."
+        )
+
     return render_template(
         "dashboard.html",
         has_real_data=True,
@@ -777,6 +980,7 @@ def dashboard():
         weak_topics=weak_topics,
         latest_results=quiz_history[-5:],
         learning_plan=learning_plan,
+        learning_plan_meta=learning_plan_meta,
         score_improvement=score_improvement
     )
 
@@ -1039,6 +1243,18 @@ def quiz():
         except Exception:
             app.logger.exception(
                 "Failed to update BKT mastery after quiz submission."
+            )
+
+        # Adapt any active personalized plan after new mastery evidence.
+        try:
+            learning_plan_service.on_quiz_submitted(
+                student_id=student_id,
+                subject=attempt["subject"],
+                quiz_attempt_id=attempt_id,
+            )
+        except Exception:
+            app.logger.exception(
+                "Failed to adapt the personalized learning plan."
             )
 
         # Update current application history

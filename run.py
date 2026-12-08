@@ -6,6 +6,7 @@ from flask import Flask, jsonify
 from flask_cors import CORS
 
 from bkt_api import bkt_bp
+from learning_plan_api import learning_plan_bp
 from database import init_db
 
 load_dotenv()
@@ -20,6 +21,9 @@ app.secret_key = os.getenv(
 
 # JSON API for BKT mastery, gaps, recommendations and history.
 app.register_blueprint(bkt_bp)
+
+# JSON API for personalized, versioned learning plans.
+app.register_blueprint(learning_plan_bp)
 
 init_db()
 

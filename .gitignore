@@ -3,6 +3,7 @@ venv/
 __pycache__/
 *.pyc
 .env
+.venv
 .vscode/
 .pytest_cache/
 quiz_history.json
