@@ -217,6 +217,148 @@ def init_db() -> None:
         """
     )
 
+    # TABLE 8: PERSONALIZED LEARNING PLANS (one row per version)
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS learning_plans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL,
+            scope_key TEXT NOT NULL DEFAULT '*',
+            subject TEXT,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            version INTEGER NOT NULL DEFAULT 1,
+            previous_plan_id INTEGER,
+            generated_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            duration_days INTEGER NOT NULL DEFAULT 7,
+            daily_minutes INTEGER NOT NULL DEFAULT 45,
+            total_estimated_minutes INTEGER DEFAULT 0,
+            target_topic_count INTEGER DEFAULT 0,
+            mastered_threshold REAL NOT NULL DEFAULT 0.80,
+            developing_threshold REAL NOT NULL DEFAULT 0.50,
+            summary TEXT,
+            generation_reason TEXT,
+            source_data TEXT,
+            completed_at TEXT,
+            UNIQUE(student_id, scope_key, version),
+            FOREIGN KEY (previous_plan_id)
+                REFERENCES learning_plans(id) ON DELETE SET NULL
+        )
+        """
+    )
+
+    # TABLE 9: TARGET TOPICS FOR EACH PLAN VERSION
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS learning_plan_topics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id INTEGER NOT NULL,
+            student_id INTEGER NOT NULL,
+            topic TEXT NOT NULL,
+            subject TEXT,
+            mastery_probability REAL NOT NULL,
+            mastery_status TEXT,
+            priority TEXT,
+            priority_rank INTEGER DEFAULT 3,
+            reason TEXT,
+            recommended_difficulty TEXT,
+            target_mastery REAL DEFAULT 0.80,
+            outcome TEXT,
+            estimated_minutes INTEGER DEFAULT 0,
+            attempts INTEGER DEFAULT 0,
+            correct_count INTEGER DEFAULT 0,
+            incorrect_count INTEGER DEFAULT 0,
+            prerequisite_for TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(plan_id, topic),
+            FOREIGN KEY (plan_id)
+                REFERENCES learning_plans(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # TABLE 10: SCHEDULED ACTIVITIES FOR EACH PLAN VERSION
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS learning_plan_activities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id INTEGER NOT NULL,
+            student_id INTEGER NOT NULL,
+            topic TEXT NOT NULL,
+            subject TEXT,
+            activity_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            resource_id INTEGER,
+            resource_url TEXT,
+            scheduled_date TEXT,
+            day_number INTEGER DEFAULT 1,
+            week_number INTEGER DEFAULT 1,
+            sequence INTEGER DEFAULT 0,
+            estimated_minutes INTEGER DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            completed_at TEXT,
+            actual_minutes INTEGER DEFAULT 0,
+            score REAL,
+            attempted_questions INTEGER DEFAULT 0,
+            correct_questions INTEGER DEFAULT 0,
+            metadata TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (plan_id)
+                REFERENCES learning_plans(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # TABLE 11: APPEND-ONLY ACTUAL PROGRESS SNAPSHOTS
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS learning_plan_progress (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id INTEGER NOT NULL,
+            student_id INTEGER NOT NULL,
+            topic TEXT NOT NULL,
+            subject TEXT,
+            baseline_mastery REAL NOT NULL,
+            current_mastery REAL NOT NULL,
+            mastery_delta REAL DEFAULT 0,
+            activities_total INTEGER DEFAULT 0,
+            activities_completed INTEGER DEFAULT 0,
+            estimated_minutes INTEGER DEFAULT 0,
+            actual_minutes INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'not_started',
+            last_activity_at TEXT,
+            recorded_at TEXT NOT NULL,
+            FOREIGN KEY (plan_id)
+                REFERENCES learning_plans(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # TABLE 12: VERSION / ADAPTATION HISTORY WITH SNAPSHOTS
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS learning_plan_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id INTEGER NOT NULL,
+            student_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            version INTEGER,
+            trigger_source TEXT,
+            summary TEXT,
+            changes TEXT,
+            snapshot TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (plan_id)
+                REFERENCES learning_plans(id) ON DELETE CASCADE
+        )
+        """
+    )
+
     # ---- additive migrations for existing databases ----
 
     for column, definition in (
@@ -285,6 +427,42 @@ def init_db() -> None:
         """
         CREATE INDEX IF NOT EXISTS idx_learning_progress_student
         ON learning_progress(student_id, skill, recorded_at)
+        """
+    )
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_learning_plans_student
+        ON learning_plans(student_id, scope_key, status)
+        """
+    )
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_learning_plan_topics_plan
+        ON learning_plan_topics(plan_id, priority_rank)
+        """
+    )
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_learning_plan_activities_plan
+        ON learning_plan_activities(plan_id, day_number, sequence)
+        """
+    )
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_learning_plan_activities_student
+        ON learning_plan_activities(student_id, scheduled_date, status)
+        """
+    )
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_learning_plan_progress_plan
+        ON learning_plan_progress(plan_id, topic, recorded_at)
+        """
+    )
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_learning_plan_history_plan
+        ON learning_plan_history(plan_id, created_at)
         """
     )
 
@@ -1372,3 +1550,679 @@ def get_learning_resources(
         <= probability
         <= float(resource.get("max_mastery") or 1.0)
     ]
+
+
+# ---------------------------------------------------------------------------
+# Personalized learning plan persistence
+# ---------------------------------------------------------------------------
+
+def _json_load(value: Any, default: Any) -> Any:
+    if value in (None, ""):
+        return default
+
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _learning_plan_row_to_dict(row: sqlite3.Row) -> dict:
+    plan = dict(row)
+    plan["source_data"] = _json_load(plan.get("source_data"), {})
+    return plan
+
+
+def _plan_topic_row_to_dict(row: sqlite3.Row) -> dict:
+    return dict(row)
+
+
+def _plan_activity_row_to_dict(row: sqlite3.Row) -> dict:
+    activity = dict(row)
+    activity["metadata"] = _json_load(activity.get("metadata"), {})
+    return activity
+
+
+def _plan_progress_row_to_dict(row: sqlite3.Row) -> dict:
+    return dict(row)
+
+
+def _plan_history_row_to_dict(row: sqlite3.Row) -> dict:
+    entry = dict(row)
+    entry["changes"] = _json_load(entry.get("changes"), {})
+    entry["snapshot"] = _json_load(entry.get("snapshot"), {})
+    return entry
+
+
+def create_learning_plan(plan: dict) -> int:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    now = plan.get("generated_at") or _now()
+
+    cursor.execute(
+        """
+        INSERT INTO learning_plans
+        (
+            student_id, scope_key, subject, title, status, version,
+            previous_plan_id, generated_at, updated_at, start_date,
+            end_date, duration_days, daily_minutes,
+            total_estimated_minutes, target_topic_count,
+            mastered_threshold, developing_threshold, summary,
+            generation_reason, source_data, completed_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            int(plan["student_id"]),
+            plan.get("scope_key") or "*",
+            plan.get("subject"),
+            plan["title"],
+            plan.get("status", "active"),
+            int(plan.get("version", 1) or 1),
+            plan.get("previous_plan_id"),
+            now,
+            plan.get("updated_at") or now,
+            plan["start_date"],
+            plan["end_date"],
+            int(plan.get("duration_days", 7) or 7),
+            int(plan.get("daily_minutes", 45) or 45),
+            int(plan.get("total_estimated_minutes", 0) or 0),
+            int(plan.get("target_topic_count", 0) or 0),
+            float(plan.get("mastered_threshold", 0.80)),
+            float(plan.get("developing_threshold", 0.50)),
+            plan.get("summary"),
+            plan.get("generation_reason"),
+            json.dumps(plan.get("source_data") or {}),
+            plan.get("completed_at"),
+        ),
+    )
+
+    plan_id = int(cursor.lastrowid)
+    conn.commit()
+    conn.close()
+
+    return plan_id
+
+
+def get_next_learning_plan_version(
+    student_id: int,
+    scope_key: str,
+) -> int:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT COALESCE(MAX(version), 0) AS version
+        FROM learning_plans
+        WHERE student_id = ? AND scope_key = ?
+        """,
+        (int(student_id), scope_key or "*"),
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    return int(row["version"] or 0) + 1
+
+
+def get_active_learning_plan(
+    student_id: int,
+    scope_key: str = "*",
+) -> Optional[dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT *
+        FROM learning_plans
+        WHERE student_id = ? AND scope_key = ? AND status = 'active'
+        ORDER BY version DESC, id DESC
+        LIMIT 1
+        """,
+        (int(student_id), scope_key or "*"),
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return _learning_plan_row_to_dict(row)
+
+
+def get_latest_learning_plan(
+    student_id: int,
+    scope_key: str = "*",
+) -> Optional[dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT *
+        FROM learning_plans
+        WHERE student_id = ? AND scope_key = ?
+        ORDER BY version DESC, id DESC
+        LIMIT 1
+        """,
+        (int(student_id), scope_key or "*"),
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return _learning_plan_row_to_dict(row)
+
+
+def get_learning_plan(
+    plan_id: int,
+    student_id: Optional[int] = None,
+    include_children: bool = True,
+) -> Optional[dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    query = "SELECT * FROM learning_plans WHERE id = ?"
+    parameters = [int(plan_id)]
+
+    if student_id is not None:
+        query += " AND student_id = ?"
+        parameters.append(int(student_id))
+
+    cursor.execute(query, tuple(parameters))
+    row = cursor.fetchone()
+
+    if row is None:
+        conn.close()
+        return None
+
+    plan = _learning_plan_row_to_dict(row)
+
+    if include_children:
+        cursor.execute(
+            """
+            SELECT *
+            FROM learning_plan_topics
+            WHERE plan_id = ?
+            ORDER BY priority_rank ASC, mastery_probability ASC, topic ASC
+            """,
+            (int(plan_id),),
+        )
+        plan["topics"] = [
+            _plan_topic_row_to_dict(item) for item in cursor.fetchall()
+        ]
+
+        cursor.execute(
+            """
+            SELECT *
+            FROM learning_plan_activities
+            WHERE plan_id = ?
+            ORDER BY day_number ASC, sequence ASC, id ASC
+            """,
+            (int(plan_id),),
+        )
+        plan["activities"] = [
+            _plan_activity_row_to_dict(item)
+            for item in cursor.fetchall()
+        ]
+
+        plan["progress"] = get_latest_learning_plan_progress(
+            int(plan_id), conn=conn
+        )
+        plan["history_count"] = _count_plan_history(
+            int(plan_id), cursor
+        )
+
+    conn.close()
+
+    return plan
+
+
+def list_learning_plans(
+    student_id: int,
+    status: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    query = "SELECT * FROM learning_plans WHERE student_id = ?"
+    parameters = [int(student_id)]
+
+    if status:
+        query += " AND status = ?"
+        parameters.append(status)
+
+    query += " ORDER BY version DESC, id DESC LIMIT ? OFFSET ?"
+    parameters.extend([max(1, int(limit)), max(0, int(offset))])
+
+    cursor.execute(query, tuple(parameters))
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [_learning_plan_row_to_dict(row) for row in rows]
+
+
+def update_learning_plan_status(
+    plan_id: int,
+    status: str,
+    completed_at: Optional[str] = None,
+) -> None:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        UPDATE learning_plans
+        SET status = ?, completed_at = COALESCE(?, completed_at),
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (status, completed_at, _now(), int(plan_id)),
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def save_learning_plan_topics(plan_id: int, topics: list) -> None:
+    if not topics:
+        return
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.executemany(
+        """
+        INSERT OR REPLACE INTO learning_plan_topics
+        (
+            plan_id, student_id, topic, subject, mastery_probability,
+            mastery_status, priority, priority_rank, reason,
+            recommended_difficulty, target_mastery, outcome,
+            estimated_minutes, attempts, correct_count, incorrect_count,
+            prerequisite_for, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                int(plan_id),
+                int(topic.get("student_id", 0) or 0),
+                topic["topic"],
+                topic.get("subject"),
+                float(topic.get("mastery_probability", 0.0)),
+                topic.get("mastery_status"),
+                topic.get("priority"),
+                int(topic.get("priority_rank"))
+                if topic.get("priority_rank") is not None
+                else 3,
+                topic.get("reason"),
+                topic.get("recommended_difficulty"),
+                float(topic.get("target_mastery", 0.80)),
+                topic.get("outcome"),
+                int(topic.get("estimated_minutes", 0) or 0),
+                int(topic.get("attempts", 0) or 0),
+                int(topic.get("correct_count", 0) or 0),
+                int(topic.get("incorrect_count", 0) or 0),
+                topic.get("prerequisite_for"),
+                topic.get("created_at") or _now(),
+            )
+            for topic in topics
+        ],
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def save_learning_plan_activities(plan_id: int, activities: list) -> None:
+    if not activities:
+        return
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.executemany(
+        """
+        INSERT INTO learning_plan_activities
+        (
+            plan_id, student_id, topic, subject, activity_type, title,
+            description, resource_id, resource_url, scheduled_date,
+            day_number, week_number, sequence, estimated_minutes,
+            status, completed_at, actual_minutes, score,
+            attempted_questions, correct_questions, metadata,
+            created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                int(plan_id),
+                int(activity.get("student_id", 0) or 0),
+                activity["topic"],
+                activity.get("subject"),
+                activity["activity_type"],
+                activity["title"],
+                activity.get("description"),
+                activity.get("resource_id"),
+                activity.get("resource_url"),
+                activity.get("scheduled_date"),
+                int(activity.get("day_number", 1) or 1),
+                int(activity.get("week_number", 1) or 1),
+                int(activity.get("sequence", 0) or 0),
+                int(activity.get("estimated_minutes", 0) or 0),
+                activity.get("status", "pending"),
+                activity.get("completed_at"),
+                int(activity.get("actual_minutes", 0) or 0),
+                activity.get("score"),
+                int(activity.get("attempted_questions", 0) or 0),
+                int(activity.get("correct_questions", 0) or 0),
+                json.dumps(activity.get("metadata") or {}),
+                activity.get("created_at") or _now(),
+                activity.get("updated_at") or _now(),
+            )
+            for activity in activities
+        ],
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def add_learning_plan_progress(plan_id: int, progress: list) -> None:
+    if not progress:
+        return
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.executemany(
+        """
+        INSERT INTO learning_plan_progress
+        (
+            plan_id, student_id, topic, subject, baseline_mastery,
+            current_mastery, mastery_delta, activities_total,
+            activities_completed, estimated_minutes, actual_minutes,
+            status, last_activity_at, recorded_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                int(plan_id),
+                int(item.get("student_id", 0) or 0),
+                item["topic"],
+                item.get("subject"),
+                float(item.get("baseline_mastery", 0.0)),
+                float(item.get("current_mastery", 0.0)),
+                float(item.get("mastery_delta", 0.0)),
+                int(item.get("activities_total", 0) or 0),
+                int(item.get("activities_completed", 0) or 0),
+                int(item.get("estimated_minutes", 0) or 0),
+                int(item.get("actual_minutes", 0) or 0),
+                item.get("status", "not_started"),
+                item.get("last_activity_at"),
+                item.get("recorded_at") or _now(),
+            )
+            for item in progress
+        ],
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def get_learning_plan_topics(plan_id: int) -> list:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT *
+        FROM learning_plan_topics
+        WHERE plan_id = ?
+        ORDER BY priority_rank ASC, mastery_probability ASC, topic ASC
+        """,
+        (int(plan_id),),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [_plan_topic_row_to_dict(row) for row in rows]
+
+
+def get_learning_plan_activities(
+    plan_id: int,
+    status: Optional[str] = None,
+) -> list:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    query = """
+        SELECT *
+        FROM learning_plan_activities
+        WHERE plan_id = ?
+    """
+    parameters = [int(plan_id)]
+
+    if status:
+        query += " AND status = ?"
+        parameters.append(status)
+
+    query += " ORDER BY day_number ASC, sequence ASC, id ASC"
+
+    cursor.execute(query, tuple(parameters))
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [_plan_activity_row_to_dict(row) for row in rows]
+
+
+def get_learning_plan_activity(
+    plan_id: int,
+    activity_id: int,
+) -> Optional[dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT *
+        FROM learning_plan_activities
+        WHERE id = ? AND plan_id = ?
+        """,
+        (int(activity_id), int(plan_id)),
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return _plan_activity_row_to_dict(row)
+
+
+def complete_learning_plan_activity(
+    plan_id: int,
+    activity_id: int,
+    actual_minutes: int = 0,
+    score: Optional[float] = None,
+    attempted_questions: int = 0,
+    correct_questions: int = 0,
+) -> Optional[dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    now = _now()
+
+    cursor.execute(
+        """
+        UPDATE learning_plan_activities
+        SET status = 'completed', completed_at = ?, actual_minutes = ?,
+            score = ?, attempted_questions = ?, correct_questions = ?,
+            updated_at = ?
+        WHERE id = ? AND plan_id = ?
+        """,
+        (
+            now,
+            max(0, int(actual_minutes or 0)),
+            score,
+            max(0, int(attempted_questions or 0)),
+            max(0, int(correct_questions or 0)),
+            now,
+            int(activity_id),
+            int(plan_id),
+        ),
+    )
+
+    conn.commit()
+    conn.close()
+
+    return get_learning_plan_activity(int(plan_id), int(activity_id))
+
+
+def get_learning_plan_progress(
+    plan_id: int,
+    topic: Optional[str] = None,
+    limit: int = 500,
+) -> list:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    query = """
+        SELECT *
+        FROM learning_plan_progress
+        WHERE plan_id = ?
+    """
+    parameters = [int(plan_id)]
+
+    if topic:
+        query += " AND topic = ?"
+        parameters.append(topic)
+
+    query += " ORDER BY id DESC LIMIT ?"
+    parameters.append(max(1, int(limit)))
+
+    cursor.execute(query, tuple(parameters))
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [_plan_progress_row_to_dict(row) for row in rows]
+
+
+def get_latest_learning_plan_progress(
+    plan_id: int,
+    conn: Optional[sqlite3.Connection] = None,
+) -> list:
+    owns_connection = conn is None
+
+    if owns_connection:
+        conn = get_connection()
+
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT p.*
+        FROM learning_plan_progress AS p
+        INNER JOIN (
+            SELECT topic, MAX(id) AS latest_id
+            FROM learning_plan_progress
+            WHERE plan_id = ?
+            GROUP BY topic
+        ) AS latest ON latest.latest_id = p.id
+        ORDER BY p.topic ASC
+        """,
+        (int(plan_id),),
+    )
+    rows = cursor.fetchall()
+
+    if owns_connection:
+        conn.close()
+
+    return [_plan_progress_row_to_dict(row) for row in rows]
+
+
+def add_learning_plan_history(
+    plan_id: int,
+    student_id: int,
+    event_type: str,
+    version: Optional[int] = None,
+    trigger_source: Optional[str] = None,
+    summary: Optional[str] = None,
+    changes: Optional[dict] = None,
+    snapshot: Optional[dict] = None,
+) -> int:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        INSERT INTO learning_plan_history
+        (
+            plan_id, student_id, event_type, version, trigger_source,
+            summary, changes, snapshot, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            int(plan_id),
+            int(student_id),
+            event_type,
+            version,
+            trigger_source,
+            summary,
+            json.dumps(changes or {}),
+            json.dumps(snapshot or {}, default=str),
+            _now(),
+        ),
+    )
+
+    history_id = int(cursor.lastrowid)
+    conn.commit()
+    conn.close()
+
+    return history_id
+
+
+def get_learning_plan_history(
+    plan_id: int,
+    limit: int = 100,
+) -> list:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT *
+        FROM learning_plan_history
+        WHERE plan_id = ?
+        ORDER BY id DESC LIMIT ?
+        """,
+        (int(plan_id), max(1, int(limit))),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [_plan_history_row_to_dict(row) for row in rows]
+
+
+def _count_plan_history(
+    plan_id: int,
+    cursor: sqlite3.Cursor,
+) -> int:
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS count
+        FROM learning_plan_history
+        WHERE plan_id = ?
+        """,
+        (int(plan_id),),
+    )
+    row = cursor.fetchone()
+
+    return int(row["count"] if row is not None else 0)
