@@ -77,6 +77,10 @@ TOPICS = [
     "Programming"
 ]
 
+MATH_SUBJECTS = ["Mathematics"]
+
+MATH_TOPICS = ["Number System"]
+
 DIFFICULTIES = [
     "Beginner",
     "Intermediate",
@@ -167,7 +171,7 @@ Return JSON in this format:
 """
 
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model="gemini-2.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -240,9 +244,9 @@ def evaluate_answers(questions, submitted_answers):
         if is_correct:
             topic_scores[topic]["correct"] += 1
 
-        time_taken = int(
-            submitted_answers.get(f"time_{question['id']}", 0)
-        )
+        # time_taken = int(
+        #     submitted_answers.get(f"time_{question['id']}", 0)
+        # )
 
         # Get individual question time
         try:
@@ -368,6 +372,214 @@ def get_wrong_questions(subject, topic):
             repeated_questions.append(question)
 
     return repeated_questions
+
+
+# --------------------------------------------------
+# AI LEARNING MODULE
+# --------------------------------------------------
+
+@app.route("/learn", methods=["GET", "POST"])
+def learn():
+
+    if request.method == "GET":
+        return render_template(
+            "learn.html",
+            subjects=MATH_SUBJECTS,
+            topics=MATH_TOPICS,
+            lesson=None,
+            error=None
+        )
+
+    subject = request.form.get("subject", "")
+    topic = request.form.get("topic", "")
+
+    if subject not in MATH_SUBJECTS or topic not in MATH_TOPICS:
+        return render_template(
+            "learn.html",
+            subjects=MATH_SUBJECTS,
+            topics=MATH_TOPICS,
+            lesson=None,
+            error="Please select a valid subject and topic."
+        )
+    
+    prompt = f"""
+You are an expert Mathematics teacher and textbook author.
+
+Create a complete textbook-style chapter for:
+
+Subject: {subject}
+Topic: {topic}
+
+The chapter must be detailed, accurate, beginner-friendly
+and suitable for independent student learning.
+
+Return valid JSON with exactly these fields:
+
+{{
+    "title": "Chapter title",
+    "introduction": "Detailed introduction explaining the topic and its importance",
+    "explanation": "Complete step-by-step theory with clear headings and subtopics",
+    "key_points": [
+        "Important definitions and concepts"
+    ],
+    "definitions": [
+        "Definition with a clear explanation"
+    ],
+    "classifications": [
+        "Types and categories with explanations and examples"
+    ],
+    "properties": [
+        "Important properties and rules"
+    ],
+    "formulas": [
+        {{
+            "name": "Formula name",
+            "formula": "Mathematical formula",
+            "meaning": "Explain the formula"
+        }}
+    ],
+    "examples": [
+        "Simple examples explaining the concepts"
+    ],
+    "solved_examples": [
+        {{
+            "question": "Problem statement",
+            "solution": "Step-by-step solution",
+            "answer": "Final answer"
+        }}
+    ],
+    "applications": [
+        "Real-world applications with explanations"
+    ],
+    "important_questions": [
+        {{
+            "question": "Question",
+            "answer": "Answer",
+            "explanation": "Detailed explanation"
+        }}
+    ],
+    "practice_questions": [
+        {{
+            "question": "Practice question",
+            "answer": "Correct answer",
+            "explanation": "Why this answer is correct"
+        }}
+    ],
+    "recap": "Complete chapter summary"
+}}
+
+Teaching requirements:
+- Cover the topic thoroughly like a standard textbook.
+- Explain every important subtopic.
+- Include relevant mathematical formulas.
+- Include at least 5 solved examples.
+- Include at least 5 real-world applications.
+- Include at least 10 important questions with answers.
+- Include at least 10 practice questions with answers.
+- Arrange concepts from basic to advanced.
+- Show calculations step by step.
+- Never invent incorrect formulas or mathematical facts.
+- Do not create unrelated content.
+"""
+
+
+    
+
+#     prompt = f"""
+# You are a friendly and patient AI teacher.
+
+# Teach the student the following topic:
+
+# Subject: {subject}
+# Topic: {topic}
+
+# Create a beginner-friendly lesson.
+
+# Return valid JSON in exactly this structure:
+
+# {{
+#     "title": "Lesson title",
+#     "introduction": "Simple introduction to the topic",
+#     "explanation": "Detailed explanation with clear concepts",
+#     "key_points": [
+#         "Important point 1",
+#         "Important point 2",
+#         "Important point 3"
+#     ],
+#     "examples": [
+#         "Example 1 with explanation",
+#         "Example 2 with explanation"
+#     ],
+#     "recap": "Short summary of what the student learned"
+# }}
+
+# Teaching instructions:
+# - Explain concepts step by step.
+# - Use simple language.
+# - Include practical examples wherever possible.
+# - Include formulas where relevant.
+# - Make the lesson useful for a beginner.
+# - Do not create quiz questions in this lesson.
+# """
+
+
+    try:
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.5
+            )
+        )
+
+        if not response.text:
+            raise ValueError("Empty lesson response from Gemini.")
+
+        lesson = json.loads(response.text)
+
+        required_fields = [
+            "title",
+            "introduction",
+            "explanation",
+            "key_points",
+            "examples",
+            "recap"
+        ]
+
+        for field in required_fields:
+            if field not in lesson:
+                raise ValueError(f"Missing lesson field: {field}")
+
+        if (
+            not isinstance(lesson["key_points"], list)
+            or not isinstance(lesson["examples"], list)
+        ):
+            raise ValueError("Invalid lesson format.")
+
+        return render_template(
+            "learn.html",
+            subjects=MATH_SUBJECTS,
+            topics=MATH_TOPICS,
+            lesson=lesson,
+            subject=subject,
+            topic=topic,
+            error=None
+        )
+
+    except Exception:
+        app.logger.exception("AI lesson generation failed.")
+
+        return render_template(
+            "learn.html",
+             subjects=MATH_SUBJECTS,
+             topics=MATH_TOPICS,
+             lesson=None,
+             subject=subject,
+             topic=topic,
+             error="Unable to generate the lesson. Please try again."
+        )
+
 
 
 # --------------------------------------------------
